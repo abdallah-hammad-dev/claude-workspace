@@ -27,10 +27,28 @@ export default class ClaudeWorkspacePlugin extends Plugin {
   /** The modules that ship with this plugin; the custom ones (for another plugin) can be deleted and restored. */
   shippedModules!: ShippedModules;
   private pluginsSeen = "";
+  private settingTab: WorkspaceSettingTab | null = null;
+  /** Set by onunload: startup work still under way must not register anything after it. */
+  private unloaded = false;
   readonly log = createLogger("core", () => this.data?.debug ?? false);
 
-  override async onload(): Promise<void> {
-    this.data = mergeData(await this.loadData());
+  /**
+   * Awaits nothing. Obsidian shows "Plugin … is taking long to load" when onload takes more than 3 s, and while it
+   * starts, each await here waits behind the other plugins' startup work (sync, network, their own loading). So the
+   * settings are read after onload returns, and the desktop part (Agent SDK, local server, chat) once the workspace is
+   * ready, when no plugin is loading.
+   */
+  override onload(): void {
+    void this.start().catch((e: unknown) => {
+      this.log.error("failed to start", e);
+      new Notice(`Claude Workspace: failed to start (${e instanceof Error ? e.message : String(e)}). See the developer console.`, 15000);
+    });
+  }
+
+  private async start(): Promise<void> {
+    const saved: unknown = await this.loadData();
+    if (this.unloaded) return;
+    this.data = mergeData(saved);
 
     this.registry = new ModuleRegistry({
       app: this.app,
@@ -74,21 +92,13 @@ export default class ClaudeWorkspacePlugin extends Plugin {
     this.shippedModules.add();
     if (Platform.isDesktopApp) this.cliBridge = new CliBridge(this.app, this.registry);
 
-    // Node-only code lives behind a dynamic import so the bundle still loads on mobile.
-    if (Platform.isDesktopApp) {
-      try {
-        const { startDesktop } = await import("./desktop");
-        this.desktop = await startDesktop(this);
-      } catch (e) {
-        this.log.error("desktop features failed to start", e);
-        new Notice(`Claude Workspace: failed to start (${e instanceof Error ? e.message : String(e)}). See the developer console.`, 15000);
-      }
-    }
-    // After the desktop sections are in: Obsidian reads the definitions when the tab is added.
-    this.addSettingTab(new WorkspaceSettingTab(this.app, this));
+    this.settingTab = new WorkspaceSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
     // Modules may depend on other plugins (Excalidraw), which load in any order.
     this.app.workspace.onLayoutReady(() => {
+      if (this.unloaded) return;
+      if (Platform.isDesktopApp) void this.startDesktop();
       void this.registry.start().then(() => {
         this.log.debug("modules started");
         this.watchPlugins();
@@ -101,10 +111,28 @@ export default class ClaudeWorkspacePlugin extends Plugin {
     });
   }
 
+  /** Node-only code lives behind a dynamic import so the bundle still loads on mobile. */
+  private async startDesktop(): Promise<void> {
+    try {
+      const { startDesktop } = await import("./desktop");
+      if (this.unloaded) return;
+      const desktop = await startDesktop(this);
+      if (this.unloaded) return void desktop.dispose();
+      this.desktop = desktop;
+      // Obsidian draws the definitions of the last update(): add the connection, instructions and voice sections.
+      this.settingTab?.update();
+    } catch (e) {
+      this.log.error("desktop features failed to start", e);
+      new Notice(`Claude Workspace: failed to start (${e instanceof Error ? e.message : String(e)}). See the developer console.`, 15000);
+    }
+  }
+
   override onunload(): void {
+    this.unloaded = true;
     void this.desktop?.dispose();
     this.cliBridge?.dispose();
-    void this.registry.stop();
+    // Not there yet if Obsidian unloads us before the settings were read.
+    void (this.registry as ModuleRegistry | undefined)?.stop();
   }
 
   /** A plugin turned on, off or updated changes which modules can load and which CLI commands exist. */

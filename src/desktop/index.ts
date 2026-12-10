@@ -54,10 +54,10 @@ export async function startDesktop(plugin: ClaudeWorkspacePlugin): Promise<Deskt
     if (stack.includes(plugin.manifest.id)) writeLog("error", `unhandled rejection: ${r instanceof Error ? r.message : String(r)}\n${stack}`);
   });
 
-  if (!plugin.data.server.token) {
-    plugin.data.server.token = generateToken();
-    await plugin.persist();
-  }
+  // Nothing is awaited before the registrations below (view, commands…): the caller checked the plugin is still
+  // loaded, and Obsidian could unload it during an await. The token is saved and the server awaited at the end.
+  const newToken = !plugin.data.server.token;
+  if (newToken) plugin.data.server.token = generateToken();
   const port = () => plugin.data.server.port ?? defaultPortFor(vaultPath);
   const target = (): InstallTarget => ({ serverName: SERVER_NAME, port: port(), token: plugin.data.server.token });
 
@@ -78,7 +78,7 @@ export async function startDesktop(plugin: ClaudeWorkspacePlugin): Promise<Deskt
     if (state.status === "error") new Notice(`Claude Workspace: ${state.message}. Change the port in settings.`, 10000);
     else if (state.status === "listening") writeLog("info", `server listening on 127.0.0.1:${state.port}`);
   };
-  await restartServer();
+  const listening = restartServer();
 
   const installer = new Installer(app);
   /** Skills of the loaded modules, with the module that registers each. */
@@ -274,6 +274,8 @@ export async function startDesktop(plugin: ClaudeWorkspacePlugin): Promise<Deskt
   );
 
   writeLog("info", `claude executable: ${resolveClaude() ?? "NOT FOUND"}`);
+  await listening;
+  if (newToken) await plugin.persist();
 
   return {
     host,

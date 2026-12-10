@@ -23,7 +23,7 @@ Behavioral reference for M1–M2: `reference/claude-bridge/main.js` (prototype, 
 - Core knows nothing about what modules handle (drawings…). If a module needs a core change, fix the Module API.
 
 ## Layout
-- `src/main.ts` — plugin; creates registry + ContextEngine; `await import("./desktop")` only on desktop.
+- `src/main.ts` — plugin; creates registry + ContextEngine; `await import("./desktop")` only on desktop, at layout ready.
 - `src/core/context/` — ContextEngine (tracks last file leaf, asks providers) + pure `renderContext`.
 - `src/desktop/McpHost.ts` — node:http server: `/mcp` (MCP SDK, stateless), `/context` (hook), `/health`.
 - `src/desktop/installer-merge.ts` (pure) + `Installer.ts` — `.mcp.json`, `.claude/settings.json`, skills.
@@ -84,6 +84,13 @@ Behavioral reference for M1–M2: `reference/claude-bridge/main.js` (prototype, 
   `setTimeout`/`setInterval` handles with `.unref()`, and `import.meta.url` → `__cwImportMetaUrl`. Desktop
   code is only reached through `await import("./desktop")`, which esbuild turns into lazy init, so the bundle
   loads on mobile — check with `npm run check:mobile` after a build.
+- **`onload` awaits nothing** (2026-12-10): Obsidian (1.15) shows "Plugin … is taking long to load" + Disable when a
+  plugin's load (script + `onload`) passes 3 s, and that clock also counts the other plugins' work that runs during
+  each await. `onload` starts `start()` (read data, registry, modules, settings tab) without awaiting it; the desktop
+  part (Agent SDK init, server, chat view, commands) starts at layout ready, when no plugin is loading. Obsidian
+  re-creates restored chat leaves when the view type is registered late (`view-registered`). `startDesktop` registers
+  everything before its first await (the plugin may be unloaded meanwhile). Per-plugin load times: Settings → About →
+  timer icon. Don't put new awaits or heavy work back in `onload`.
 - **Undocumented Obsidian APIs** are isolated in one adapter file each and make their module "unavailable"
   if missing: `app.commands` (commands module, `src/modules/commands/registry.ts`), `app.plugins.plugins`
   (`src/core/plugins.ts`), `app.cli.handlers` (`src/modules/cli/handlers.ts`), `app.setting`
